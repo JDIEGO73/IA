@@ -1,0 +1,233 @@
+# Pronóstico de Consumo Eléctrico Residencial con Chronos-Bolt y Sistema Difuso Sugeno (Recomendaciones CFE)
+
+Este proyecto implementa un pipeline completo de análisis, pronóstico probabilístico y diagnóstico de consumo eléctrico residencial en intervalos de 10 minutos. Combina el modelo fundacional de series de tiempo **Chronos-Bolt Tiny** con un **Sistema de Inferencia Difusa tipo Sugeno** para calcular la prioridad de alerta energética y emitir recomendaciones prácticas de ahorro fundamentadas en guías de la **Comisión Federal de Electricidad (CFE)**.
+
+---
+
+## Tabla de Contenidos
+
+1. [Datos y Materiales](#1-datos-y-materiales)
+2. [Requisitos Previos](#2-requisitos-previos)
+3. [Instalación](#3-instalación)
+4. [Ejecución del Notebook](#4-ejecución-del-notebook)
+5. [Estructura y Flujo del Pipeline](#5-estructura-y-flujo-del-pipeline)
+6. [Sistema de Inferencia Difusa (Sugeno)](#6-sistema-de-inferencia-difusa-sugeno)
+7. [Módulo de Recomendaciones CFE](#7-módulo-de-recomendaciones-cfe)
+8. [Resultados de Validación y Pruebas](#8-resultados-de-validación-y-pruebas)
+9. [Ejemplo de Uso Programático](#9-ejemplo-de-uso-programático)
+
+---
+
+## 1. Datos y Materiales
+
+El proyecto utiliza los siguientes recursos públicos:
+
+* **Modelo de pronóstico:** [Chronos-Bolt Tiny en Hugging Face](https://huggingface.co/amazon/chronos-bolt-tiny) (`amazon/chronos-bolt-tiny`). Modelo preentrenado ejecutado localmente en CPU que devuelve los cuantiles **P10** (escenario bajo), **P50** (pronóstico central) y **P90** (escenario alto).
+* **Conjunto de datos:** [Smart Home Appliance Energy Prediction en Hugging Face](https://huggingface.co/datasets/hoangbang/smart-home-energy-prediction) (`hoangbang/smart-home-energy-prediction`, partición `train`). Se utilizan únicamente las columnas `date` y `Appliances` como serie histórica observada.
+* **Referencia original del dataset:** [Appliances Energy Prediction en UCI Machine Learning Repository](https://archive.ics.uci.edu/dataset/374/appliances+energy+prediction). La variable `Appliances` registra la energía agregada de los electrodomésticos en **Wh** por intervalos de 10 minutos.
+* **Base de conocimiento de ahorro energético:** Publicaciones oficiales de la CFE (*Somos más que ahorro* y *¡Y se hizo la luz!*).
+
+> **Nota:** Al ejecutar la primera celda del notebook, tanto el modelo como el conjunto de datos se descargan automáticamente desde Hugging Face y se almacenan en caché local.
+
+---
+
+## 2. Requisitos Previos
+
+* **Python 3.10 o superior** (se recomienda usar un entorno virtual).
+* **Conexión a internet** para la descarga inicial del modelo `amazon/chronos-bolt-tiny` y del dataset desde Hugging Face.
+* **Jupyter Notebook**, **JupyterLab** o **VS Code** con la extensión de Jupyter instalada.
+* *Hardware:* No se requiere GPU; el modelo está configurado para ejecutarse en **CPU** (`device_map="cpu"`, `torch_dtype=torch.float32`).
+
+---
+
+## 3. Instalación
+
+Sigue estos pasos para configurar el entorno local:
+
+### 1. Clonar o descargar el repositorio
+
+```bash
+git clone <URL_DE_TU_REPOSITORIO>
+cd <NOMBRE_DEL_DIRECTORIO>
+```
+
+### 2. Crear y activar un entorno virtual
+
+**En Windows (PowerShell / CMD):**
+```bash
+python -m venv venv
+venv\Scripts\activate
+```
+
+**En Linux / macOS:**
+```bash
+python3 -m venv venv
+source venv/bin/activate
+```
+
+### 3. Instalar las dependencias
+
+Instala las librerías necesarias ejecutando:
+
+```bash
+pip install --upgrade pip
+pip install torch pandas numpy matplotlib datasets chronos-forecasting jupyter
+```
+
+> **Nota sobre PyTorch:** Si deseas instalar únicamente la versión optimizada para CPU de PyTorch (más ligera), puedes ejecutar:
+> ```bash
+> pip install torch --index-url https://download.pytorch.org/whl/cpu
+> pip install pandas numpy matplotlib datasets chronos-forecasting jupyter
+> ```
+
+---
+
+## 4. Ejecución del Notebook
+
+Una vez instaladas las dependencias y activado el entorno virtual, inicia Jupyter:
+
+```bash
+jupyter notebook
+```
+
+O con JupyterLab:
+
+```bash
+jupyter lab
+```
+
+Abre el archivo `.ipynb` del proyecto y ejecuta las celdas en orden secuencial (de la **Celda 1** a la **Celda 12**).
+
+---
+
+## 5. Estructura y Flujo del Pipeline
+
+El notebook está organizado en **12 secciones**:
+
+| Sección | Descripción |
+| :--- | :--- |
+| **1. Carga del modelo y preparación de datos** | Descarga `amazon/chronos-bolt-tiny` en CPU y la partición `train` del dataset. Convierte `date` a `datetime`, ordena cronológicamente, elimina duplicados y asigna la fecha como índice. |
+| **2. Ventana histórica y referencia** | Implementa `obtener_ventana_144` (extrae las 144 lecturas previas = 24 horas) y `obtener_referencia_14_dias` (calcula la mediana del consumo en la misma hora durante los 14 días anteriores). |
+| **3. Pronóstico con Chronos** | `predecir_chronos` genera el pronóstico a un paso ($t + 10\text{ min}$) devolviendo los cuantiles `P10`, `P50` y `P90`. |
+| **4. Prueba individual** | Verifica el flujo con un corte de ejemplo (`df.index[3000]`) comparando la predicción contra el consumo real. |
+| **5. Métricas difusas** | `calcular_metricas` calcula el **Exceso (%)** y la **Amplitud relativa (%)** validando que no existan divisiones entre cero o referencias nulas. |
+| **6. Sistema de inferencia difusa** | Implementa funciones de pertenencia trapezoidales, matriz de 9 reglas Sugeno y defuzzificación por promedio ponderado. |
+| **7. Clasificación de prioridad** | `clasificar_prioridad` mapea el puntaje numérico (0–100) a niveles interpretables (**Baja**, **Media**, **Alta**) con un mensaje de acción. |
+| **8. Pipeline integrador** | `diagnosticar_fecha` centraliza todo el diagnóstico y gestiona casos borde (menos de 144 lecturas o falta de referencia histórica). |
+| **9. Módulo de recomendaciones CFE** | `generar_recomendaciones_cfe` evalúa 4 reglas de ahorro energético y genera una lista de confirmaciones pendientes ante datos desconocidos. |
+| **10. Pruebas históricas (H1–H3)** | Evalúa 3 cortes reales (mañana, mediodía y tarde) comparando el error absoluto de Chronos frente al modelo base (última lectura). |
+| **11. Pruebas controladas (C1–C5) y traslape** | Valida escenarios sintéticos, manejo de datos faltantes y comprobación manual en zona de traslape. |
+| **12. Visualización** | Grafica con `matplotlib` las funciones de pertenencia trapezoidales de **Exceso (%)** y **Amplitud relativa (%)**. |
+
+---
+
+## 6. Sistema de Inferencia Difusa (Sugeno)
+
+### Entradas del sistema
+
+A partir del pronóstico (`P10`, `P50`, `P90`) y la mediana de referencia de 14 días ($\text{ref}$), se calculan dos métricas porcentuales:
+
+$$\text{Exceso (\%)} = \max\left(0, \; \frac{P50 - \text{ref}}{\text{ref}} \times 100\right)$$
+
+$$\text{Amplitud relativa (\%)} = \frac{P90 - P10}{\text{ref}} \times 100$$
+
+### Funciones de pertenencia trapezoidales
+
+Cada variable de entrada se evalúa mediante funciones trapezoidales $(a, b, c, d)$:
+
+| Variable | Término | Parámetros $(a, b, c, d)$ |
+| :--- | :--- | :--- |
+| **Exceso (%)** | Bajo | $(-10, 0, 10, 25)$ |
+| **Exceso (%)** | Medio | $(15, 30, 50, 70)$ |
+| **Exceso (%)** | Alto | $(55, 75, 1000, 1000)$ |
+| **Amplitud relativa (%)** | Estrecha | $(-10, 0, 25, 50)$ |
+| **Amplitud relativa (%)** | Media | $(35, 55, 75, 95)$ |
+| **Amplitud relativa (%)** | Amplia | $(80, 100, 1000, 1000)$ |
+
+### Matriz de 9 reglas (Operador $\min$)
+
+| Regla | Exceso | Banda (Amplitud) | Consecuente (Peso) |
+| :--- | :--- | :--- | :---: |
+| **R1** | Bajo | Estrecha | 10 |
+| **R2** | Bajo | Media | 20 |
+| **R3** | Bajo | Amplia | 35 |
+| **R4** | Medio | Estrecha | 45 |
+| **R5** | Medio | Media | 60 |
+| **R6** | Medio | Amplia | 75 |
+| **R7** | Alto | Estrecha | 80 |
+| **R8** | Alto | Media | 90 |
+| **R9** | Alto | Amplia | 100 |
+
+La salida se defuzzifica mediante promedio ponderado:
+
+$$\text{Prioridad} = \frac{\sum_{i=1}^{9} w_i \cdot z_i}{\sum_{i=1}^{9} w_i}$$
+
+### Niveles de alerta
+
+* **Baja** ($\text{Prioridad} < 40$): *Consumo Esperado.*
+* **Media** ($40 \le \text{Prioridad} < 75$): *Consumo Alto. Revisar electrodomésticos activos.*
+* **Alta** ($\text{Prioridad} \ge 75$): *Consumo Crítico. Reducir carga de inmediato.*
+
+---
+
+## 7. Módulo de Recomendaciones CFE
+
+El módulo recibe el nivel de prioridad y un diccionario con los hábitos/estado actual del usuario (`datos_usuario`). Si algún parámetro se recibe como `"desconocido"`, el sistema agrega una pregunta a `confirmaciones_pendientes`.
+
+| Regla | Variable evaluada | Condición de activación | Fuente CFE |
+| :--- | :--- | :--- | :--- |
+| **CFE-R1 (Gradual)** | `temp_ac` | Activación difusa trapezoidal: $0.0$ si $T \ge 25^\circ\text{C}$, $1.0$ si $T \le 20^\circ\text{C}$ | *Somos más que ahorro* |
+| **CFE-R2** | `luces_sin_uso` | `True` (luces encendidas en habitaciones vacías) | *¡Y se hizo la luz!* |
+| **CFE-R3** | `equipos_standby` | `True` (consumo vampiro / equipos en modo espera) | *Somos más que ahorro* |
+| **CFE-R4** | `electrodomesticos_altos` | `True` y `prioridad_nivel` en `["Media", "Alta"]` | *¡Y se hizo la luz!* |
+
+---
+
+## 8. Resultados de Validación y Pruebas
+
+### Pruebas históricas (H1–H3)
+
+Se comparó el error absoluto de Chronos ($|P50 - \text{Real}|$) frente al pronóstico base de persistencia ($|\text{Última lectura} - \text{Real}|$):
+
+| Caso | Fecha Objetivo | Última Lectura | P50 | Referencia (14d) | Real (Wh) | Prioridad | Nivel | Error Chronos (Wh) | Error Base (Wh) |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **H1. Mañana** | 2016-02-15 07:00:00 | 30 | 37.65 | 50.0 | 70 | 20.00 | Baja | 32.35 | 40.00 |
+| **H2. Mediodía** | 2016-03-15 14:00:00 | 50 | 53.59 | 70.0 | 50 | 33.65 | Baja | 3.59 | 0.00 |
+| **H3. Tarde** | 2016-04-15 18:50:00 | 100 | 111.31 | 125.0 | 100 | 35.00 | Baja | 11.31 | 0.00 |
+
+### Pruebas controladas (C1–C5) y caso de traslape
+
+* **C1 (Consumo habitual):** Exceso `0%`, Amplitud `60%` $\rightarrow$ Prioridad **20.0 (Baja)** (R2).
+* **C2 (Exceso con datos CFE):** Exceso `50%`, Amplitud `60%`, `temp_ac = 22` $\rightarrow$ Prioridad **60.0 (Media)** (R5) + activación gradual `CFE-R1` (`0.6`).
+* **C3 (Exceso y banda amplia):** Exceso `80%`, Amplitud `100%` $\rightarrow$ Prioridad **100.0 (Alta)** (R9).
+* **C4 (Dato desconocido vs C2):** Mismo consumo que C2 con `temp_ac = "desconocido"` $\rightarrow$ Sin recomendación automática; genera confirmación pendiente.
+* **C5 (Sin referencia):** `referencia = None` $\rightarrow$ Devuelve el pronóstico sin calcular prioridad.
+* **Caso de traslape:** Exceso `20%`, Amplitud `40%` $\rightarrow$ Activa simultáneamente **R1, R2, R4 y R5**, obteniendo una prioridad exacta de **32.86 (Baja)**.
+
+---
+
+## 9. Ejemplo de Uso Programático
+
+Una vez ejecutadas las funciones del notebook, puedes diagnosticar cualquier fecha válida del histórico y obtener recomendaciones personalizadas así:
+
+```python
+import pandas as pd
+
+# 1. Diagnóstico completo para una fecha de corte
+fecha_corte = pd.Timestamp("2016-02-01 13:00:00")
+resultado = diagnosticar_fecha(df, modelo, fecha_corte)
+
+# 2. Evaluación de recomendaciones CFE
+datos_usuario = {
+    "temp_ac": 22,
+    "luces_sin_uso": True,
+    "equipos_standby": "desconocido",
+    "electrodomesticos_altos": True
+}
+
+salida_cfe = generar_recomendaciones_cfe(resultado["nivel"], datos_usuario)
+
+print("Prioridad:", resultado["prioridad"], "-", resultado["nivel"])
+print("Recomendaciones:", salida_cfe["recomendaciones"])
+print("Confirmaciones pendientes:", salida_cfe["confirmaciones_pendientes"])
+```
